@@ -224,11 +224,17 @@ publish() {
 	say "OK: release $tag is public: https://github.com/$RELEASE_REPO/releases/tag/$tag"
 }
 
+# Checksum of a published release file, as GitHub reports it (what Homebrew will download).
+release_sha() {
+	gh release view "v$1" -R "$RELEASE_REPO" --json assets \
+		-q ".assets[] | select(.name == \"$(release_zip_name "$1" "$2")\") | .digest" | sed 's/^sha256://'
+}
+
 tap_name() { echo "${TAP_REPO%%/*}/${TAP_REPO#*/homebrew-}"; }
 
 # Step 7: write the new version and checksums into the cask and push it.
 update_tap() {
-	local ver="$1" tapdir="$WORK_DIR/tap" chip sha_lines="" arch_line="" sha
+	local ver="$1" tapdir="$WORK_DIR/tap" chip sha
 	step "Update cask in $TAP_REPO"
 	if [ ! -d "$tapdir/.git" ]; then
 		gh repo clone "$TAP_REPO" "$tapdir" || fail "could not download the tap repo $TAP_REPO"
@@ -236,42 +242,47 @@ update_tap() {
 	git -C "$tapdir" pull --ff-only --quiet || fail "could not update the local copy of $TAP_REPO"
 	mkdir -p "$tapdir/Casks"
 
-	local n=0; for chip in $CHIPS; do n=$((n + 1)); done
+	for chip in $CHIPS; do
+		[ -n "$(release_sha "$ver" "$chip")" ] || fail "release v$ver has no $(release_zip_name "$ver" "$chip") to point the cask at"
+	done
+
+	# Build the chip-specific lines of the cask (Homebrew's preferred layout).
+	local n=0 head="" sha_line="" arch_dep="" url_chip
+	for chip in $CHIPS; do n=$((n + 1)); done
 	if [ "$n" = 1 ]; then
-		sha="$(shasum -a 256 "$WORK_DIR/$ver/$(release_zip_name "$ver" "$CHIPS")" | cut -d' ' -f1)"
-		sha_lines="  sha256 \"$sha\""
-		[ "$CHIPS" = arm ] && arch_line="  depends_on arch: :arm64" || arch_line="  depends_on arch: :x86_64"
-		local url_chip="$CHIPS"
+		sha="$(release_sha "$ver" "$CHIPS")"
+		sha_line="  sha256 \"$sha\""
+		[ "$CHIPS" = arm ] && arch_dep="  depends_on arch: :arm64" || arch_dep="  depends_on arch: :x86_64"
+		url_chip="$CHIPS"
 	else
 		local a i
-		a="$(shasum -a 256 "$WORK_DIR/$ver/$(release_zip_name "$ver" arm)" | cut -d' ' -f1)"
-		i="$(shasum -a 256 "$WORK_DIR/$ver/$(release_zip_name "$ver" intel)" | cut -d' ' -f1)"
-		sha_lines="  arch arm: \"arm\", intel: \"intel\"
-
-  sha256 arm:   \"$a\",
+		a="$(release_sha "$ver" arm)"; i="$(release_sha "$ver" intel)"
+		head="  arch arm: \"arm\", intel: \"intel\"
+"
+		sha_line="  sha256 arm:   \"$a\",
          intel: \"$i\""
-		local url_chip='#{arch}'
+		url_chip='#{arch}'
 	fi
 
-	cat > "$tapdir/Casks/mpv.rb" <<RUBY
-# This file is written automatically by build-mpv.sh in $RELEASE_REPO. Don't edit by hand.
-cask "mpv" do
-  version "$ver"
-$sha_lines
-
-  url "https://github.com/$RELEASE_REPO/releases/download/v#{version}/mpv-#{version}-$url_chip.zip"
-  name "mpv"
-  desc "Media player (official mpv build, signed and notarized)"
-  homepage "https://mpv.io/"
-
-  depends_on macos: ">= :sequoia"
-$arch_line
-
-  app "mpv.app"
-  binary "#{appdir}/mpv.app/Contents/MacOS/mpv"
-end
-RUBY
-	sed -i '' -e '/^$/N;/^\n$/D' "$tapdir/Casks/mpv.rb"   # tidy blank lines
+	{
+		echo "# This file is written automatically by build-mpv.sh in $RELEASE_REPO. Don't edit by hand."
+		echo 'cask "mpv" do'
+		[ -n "$head" ] && echo "$head"
+		echo "  version \"$ver\""
+		echo "$sha_line"
+		echo
+		echo "  url \"https://github.com/$RELEASE_REPO/releases/download/v#{version}/mpv-#{version}-$url_chip.zip\""
+		echo '  name "mpv"'
+		echo '  desc "Media player (official mpv build, signed and notarized)"'
+		echo '  homepage "https://mpv.io/"'
+		echo
+		echo '  depends_on macos: :sequoia'
+		[ -n "$arch_dep" ] && echo "$arch_dep"
+		echo
+		echo '  app "mpv.app"'
+		echo '  binary "#{appdir}/mpv.app/Contents/MacOS/mpv"'
+		echo 'end'
+	} > "$tapdir/Casks/mpv.rb"
 	cat "$tapdir/Casks/mpv.rb"
 
 	git -C "$tapdir" add Casks/mpv.rb
@@ -380,6 +391,8 @@ Usage: ./build-mpv.sh <command>
   test-sign [chip]    Download, sign and check the app. Publishes nothing.
   test-notarize [chip]  Same, plus notarize with Apple and check with Gatekeeper.
                       chip is "arm" (default) or "intel".
+  update-tap [version]  Rewrite the cask for an already-published version
+                      (default: the latest one) and push it to the tap.
   help                Show this help.
 
 Logs: $LOG_DIR
@@ -389,6 +402,7 @@ EOF
 case "${1:-help}" in
 	run)           cmd_run ;;
 	check)         cmd_check ;;
+	update-tap)    start_log update-tap; update_tap "${2:-$(published_version)}" ;;
 	test-sign)     cmd_test sign "${2:-arm}" "${3:-}" ;;
 	test-notarize) cmd_test notarize "${2:-arm}" "${3:-}" ;;
 	*)             usage ;;
