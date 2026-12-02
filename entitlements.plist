@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Lets LuaJIT (which runs mpv's Lua scripts) turn scripts into fast machine code
+	     while the app is running. The hardened runtime blocks this unless allowed. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<!-- LuaJIT on Mac writes its machine code into ordinary memory and then marks it
+	     runnable, which needs this second permission too. Tested: without it macOS
+	     force-quits mpv as soon as a Lua script gets busy. -->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>
