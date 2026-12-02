@@ -21,6 +21,11 @@ CHIPS="arm intel"
 # macOS version; the lowest number runs on the most Macs (that version and newer).
 MACOS_BUILD="15"
 
+# When the weekly check runs: day of week (0 = Sunday, 1 = Monday ... 6 = Saturday)
+# and hour (0-23). After changing these, run: ./build-mpv.sh install-schedule
+SCHEDULE_WEEKDAY="1"
+SCHEDULE_HOUR="9"
+
 # Where downloads and work-in-progress go, and where run logs are written.
 WORK_DIR="$HOME/Library/Caches/mpv-build"
 LOG_DIR="$HOME/Library/Logs/mpv-build"

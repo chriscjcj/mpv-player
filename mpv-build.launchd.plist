@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Weekly schedule for build-mpv.sh. Don't copy this file by hand:
+  "./build-mpv.sh install-schedule" fills in the __PLACEHOLDERS__ from config.sh
+  and installs it as ~/Library/LaunchAgents/__LABEL__.plist.
+
+  If the Mac is asleep at the scheduled time, macOS runs the job when it wakes.
+  If the Mac is switched off, that week is skipped and the next week catches up.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>__LABEL__</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>__SCRIPT__</string>
+		<string>run</string>
+	</array>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Weekday</key>
+		<integer>__WEEKDAY__</integer>
+		<key>Hour</key>
+		<integer>__HOUR__</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+
+	<!-- Catches anything that goes wrong before the script starts its own log -->
+	<key>StandardOutPath</key>
+	<string>__LOG_DIR__/launchd-output.txt</string>
+	<key>StandardErrorPath</key>
+	<string>__LOG_DIR__/launchd-output.txt</string>
+
+	<!-- Normal priority: "Background" lets macOS slow down network access,
+	     which made attaching Apple's approval ticket fail in testing. -->
+	<key>ProcessType</key>
+	<string>Standard</string>
+</dict>
+</plist>

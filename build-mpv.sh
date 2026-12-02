@@ -114,7 +114,7 @@ sign() {
 	say "OK: signed $count libraries and the app"
 }
 
-# Step 5a: check the signatures and that the signed app actually runs.
+# Step 5a: check the signatures.
 verify_signature() {
 	local app="$1" ver="$2" chip="$3" f bad=0
 	step "Check signatures of $chip app"
@@ -128,7 +128,13 @@ verify_signature() {
 	done < <(inner_code "$app"; echo "$app")
 	[ "$bad" = 0 ] || fail "some code in the $chip app is not signed with your ID and hardened runtime"
 	say "OK: every piece of code is signed by team $TEAM_ID with hardened runtime"
+}
 
+# Step 5c: check the signed app actually runs, LuaJIT included.
+# Run this only AFTER stapling: once an app has been opened, macOS stops
+# background jobs (like the weekly schedule) from changing it.
+test_run() {
+	local app="$1" ver="$2" chip="$3"
 	step "Test-run the signed $chip app"
 	local runner=""; [ "$chip" = intel ] && runner="arch -x86_64"
 	local exe="$app/Contents/MacOS/mpv"
@@ -167,7 +173,15 @@ notarize() {
 		fail "Apple did not approve the $chip app (status: $status)"
 	fi
 	rm -f "$upload"
-	xcrun stapler staple "$app" || fail "stapling the approval ticket to the $chip app failed"
+	# Apple's ticket can take a little while to become available after approval,
+	# so try stapling a few times before giving up.
+	local try
+	for try in 1 2 3 4 5 6; do
+		xcrun stapler staple "$app" && break
+		[ "$try" = 6 ] && fail "stapling the approval ticket to the $chip app failed 6 times"
+		say "Ticket not available yet (try $try of 6); waiting 30 seconds..."
+		sleep 30
+	done
 	xcrun stapler validate "$app" || fail "stapled ticket on the $chip app is not valid"
 	say "OK: notarized and stapled"
 }
@@ -316,6 +330,7 @@ build_chip() {
 	notarize "$app" "$chip"
 	step "Gatekeeper check of the notarized $chip app"
 	gatekeeper_check "$app" "$chip app"
+	test_run "$app" "$ver" "$chip"
 	local zip; zip="$(package "$app" "$ver" "$chip")"
 	say "OK: ready to publish: $zip"
 }
@@ -362,11 +377,14 @@ cmd_test() {
 	fetch "$ver" "$chip"
 	sign "$app"
 	verify_signature "$app" "$ver" "$chip"
-	if [ "$stop_after" = notarize ]; then
+	if [ "$stop_after" = sign ]; then
+		test_run "$app" "$ver" "$chip"
+	else
 		preflight
 		notarize "$app" "$chip"
 		step "Gatekeeper check of the notarized $chip app"
 		gatekeeper_check "$app" "$chip app"
+		test_run "$app" "$ver" "$chip"
 		say "OK: ready to publish: $(package "$app" "$ver" "$chip")"
 	fi
 	step "TEST finished successfully"
@@ -378,6 +396,60 @@ cmd_check() {
 	echo "Latest mpv release:      $up"
 	echo "Last published by you:   ${pub:-none yet}"
 	if [ "$up" = "$pub" ]; then echo "Up to date."; else echo "A new version would be built on the next run."; fi
+	schedule_status
+	local last; last="$(ls -1t "$LOG_DIR"/*_run.log 2>/dev/null | head -1 || true)"
+	[ -n "$last" ] && echo "Last scheduled/real run:  $(tail -1 "$last" | cut -c11-) ($(basename "$last"))"
+	return 0
+}
+
+# ---------------------------------------------------------------- schedule
+
+# macOS doesn't let background jobs read the Documents folder, so the schedule
+# runs an installed copy of the script kept in ~/Library/Application Support.
+INSTALL_DIR="$HOME/Library/Application Support/mpv-build"
+SCHEDULE_LABEL="com.$GITHUB_USER.mpv-build"
+SCHEDULE_PLIST="$HOME/Library/LaunchAgents/$SCHEDULE_LABEL.plist"
+INSTALLED_FILES="build-mpv.sh config.sh entitlements.plist mpv-build.launchd.plist"
+
+cmd_install_schedule() {
+	local f days
+	step "Install weekly schedule"
+	mkdir -p "$INSTALL_DIR" "$LOG_DIR" "$(dirname "$SCHEDULE_PLIST")"
+	for f in $INSTALLED_FILES; do cp "$HERE/$f" "$INSTALL_DIR/$f"; done
+	chmod +x "$INSTALL_DIR/build-mpv.sh"
+	sed -e "s|__LABEL__|$SCHEDULE_LABEL|g" \
+		-e "s|__SCRIPT__|$INSTALL_DIR/build-mpv.sh|g" \
+		-e "s|__WEEKDAY__|$SCHEDULE_WEEKDAY|g" \
+		-e "s|__HOUR__|$SCHEDULE_HOUR|g" \
+		-e "s|__LOG_DIR__|$LOG_DIR|g" \
+		"$HERE/mpv-build.launchd.plist" > "$SCHEDULE_PLIST"
+	plutil -lint -s "$SCHEDULE_PLIST" || fail "the schedule file is not valid"
+	launchctl bootout "gui/$(id -u)/$SCHEDULE_LABEL" 2>/dev/null || true
+	launchctl bootstrap "gui/$(id -u)" "$SCHEDULE_PLIST" || fail "macOS would not load the schedule"
+	days=(Sunday Monday Tuesday Wednesday Thursday Friday Saturday)
+	say "OK: copied the script and settings to $INSTALL_DIR"
+	say "OK: mpv check scheduled every ${days[$SCHEDULE_WEEKDAY]} at ${SCHEDULE_HOUR}:00"
+	say "After changing anything in this folder, run this command again to update the installed copy."
+}
+
+cmd_remove_schedule() {
+	launchctl bootout "gui/$(id -u)/$SCHEDULE_LABEL" 2>/dev/null || true
+	rm -f "$SCHEDULE_PLIST"
+	rm -rf "$INSTALL_DIR"
+	say "OK: weekly schedule removed"
+}
+
+# Tell the user if the installed copy is older than the files in this folder.
+schedule_status() {
+	local f stale=""
+	if ! launchctl print "gui/$(id -u)/$SCHEDULE_LABEL" >/dev/null 2>&1; then
+		echo "Weekly schedule:         NOT installed (run: ./build-mpv.sh install-schedule)"
+		return 0
+	fi
+	echo "Weekly schedule:         installed (day $SCHEDULE_WEEKDAY at ${SCHEDULE_HOUR}:00; 0 = Sunday)"
+	[ "$HERE" = "$INSTALL_DIR" ] && return 0
+	for f in $INSTALLED_FILES; do cmp -s "$HERE/$f" "$INSTALL_DIR/$f" || stale="$stale $f"; done
+	[ -z "$stale" ] || echo "NOTE: the scheduled copy is out of date ($stale). Run: ./build-mpv.sh install-schedule"
 }
 
 usage() {
@@ -387,7 +459,11 @@ Usage: ./build-mpv.sh <command>
   run                 The real thing: if mpv has a new release, build, sign,
                       notarize, check, publish it and update the Homebrew tap.
                       This is what the weekly schedule runs.
-  check               Just show the latest mpv version and the last one you published.
+  check               Show the latest mpv version, the last one you published,
+                      and whether the weekly schedule is installed.
+  install-schedule    Install (or update) the weekly schedule. Run it again
+                      after changing anything in this folder.
+  remove-schedule     Turn the weekly schedule off.
   test-sign [chip]    Download, sign and check the app. Publishes nothing.
   test-notarize [chip]  Same, plus notarize with Apple and check with Gatekeeper.
                       chip is "arm" (default) or "intel".
@@ -402,6 +478,8 @@ EOF
 case "${1:-help}" in
 	run)           cmd_run ;;
 	check)         cmd_check ;;
+	install-schedule) cmd_install_schedule ;;
+	remove-schedule)  cmd_remove_schedule ;;
 	update-tap)    start_log update-tap; update_tap "${2:-$(published_version)}" ;;
 	test-sign)     cmd_test sign "${2:-arm}" "${3:-}" ;;
 	test-notarize) cmd_test notarize "${2:-arm}" "${3:-}" ;;
